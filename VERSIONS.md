@@ -10,7 +10,7 @@ differential and the vanilla oracle (see below). Add new finds here.
 `src/mc26_3/java` and `src/mc26_3/resources` replace the same-named file of `src/main`, `src/mc26_3/remove.txt` lists main
 files the 26.3 jar drops. `verifyMixinClasses` (part of `check`, next to `verifyJar`) fails when a mixins.json entry has
 no class in that variant. Static proof per jar:
-`python C:\Users\Rasmus\.claude\skills\minecraft-mods\scripts\linkcheck.py <jar> <mapped minecraft jar>`
+`python <minecraft-mods skill>/scripts/linkcheck.py <jar> <mapped minecraft jar>`
 (each jar against its own mapped jar; the only ERROR lines, on every version including 26.1.2, are the two Fabric API
 attachment methods on `ServerPlayer` that Fabric injects at runtime, which a static check cannot see). Run `clean`
 between the two variants.
@@ -79,4 +79,4 @@ of 'Minecraft'", instead of the `NoClassDefFoundError` on `DensityFunction$Funct
 gave. The client gametest (`src/gametest`, run through the WSL2 + Xvfb wrapper) passes on 26.1.2, 26.2 and 26.3 with the same source:
 village x3, pillager outpost, desert, lush caves and `poi #minecraft:village` x3 all answer in chat.
 
-Full 26.3 table: `C:\Users\Rasmus\Desktop\Ny mappe (3)\mc-26.3-splits.md`.
+Full 26.3 table: kept with the `minecraft-mods` skill.
