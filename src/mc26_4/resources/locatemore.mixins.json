@@ -1,0 +1,17 @@
+{
+  "required": true,
+  "package": "com.rasmus.locatemore.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "ChunkGeneratorMixin",
+    "LocateCommandMixin",
+    "MinecraftServerAccessor",
+    "MultiNoiseBiomeSourceInvoker",
+    "SectionStorageAccessor",
+    "SectionStorageMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "refmap": "locatemore.refmap.json"
+}

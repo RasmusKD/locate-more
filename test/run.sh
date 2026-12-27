@@ -13,16 +13,16 @@
 # The driver is the dev-only locatemorelab source set (src/lab), started by
 # the labServer run configuration; it never enters the shipped jar.
 #
-# Usage: [MC_TARGET=26.3] test/run.sh [--bless]   (--bless rewrites the golden file)
+# Usage: [MC_TARGET=26.3|26.4] test/run.sh [--bless]   (--bless rewrites the golden file)
 # BATTERY=<file> RAW_ONLY=1 test/run.sh runs another command list and stops
 # after the raw log (test/last-run.log), for test/oracle.py.
 set -e
 cd "$(dirname "$0")/.."
 
-# MC_TARGET=26.3 runs the 26.3 variant (pins in gradle-26.3.properties).
-if [ "$MC_TARGET" = "26.3" ]; then
-  GRADLE_ARGS="-PmcTarget=26.3"
-  MC_VERSION=$(grep '^minecraft_version=' gradle-26.3.properties | cut -d= -f2)
+# MC_TARGET=26.3 or 26.4 runs that variant (pins in gradle-<target>.properties).
+if [ -n "$MC_TARGET" ]; then
+  GRADLE_ARGS="-PmcTarget=$MC_TARGET"
+  MC_VERSION=$(grep '^minecraft_version=' "gradle-$MC_TARGET.properties" | cut -d= -f2)
 else
   GRADLE_ARGS=""
   MC_VERSION=$(grep '^minecraft_version=' gradle.properties | cut -d= -f2)
@@ -50,23 +50,28 @@ if command -v powershell.exe >/dev/null 2>&1; then
       grep -q 'BATTERY DONE' test/last-run.log 2>/dev/null && break
     done
   ) &
+  PRIORITY_JOB=$!
 fi
 
 : > test/last-run.log
 {
+  dead() { grep -qE 'Failed to load datapacks|BUILD FAILED|Failed to start the minecraft server|crash report has been saved' test/last-run.log 2>/dev/null; }
   i=0
   until grep -q 'Done (' test/last-run.log 2>/dev/null; do
     sleep 1; i=$((i+1))
+    dead && exit 0
     [ "$i" -gt 300 ] && break
   done
   echo "lmlab battery battery.txt"
   i=0
   until grep -q 'BATTERY DONE' test/last-run.log 2>/dev/null; do
     sleep 1; i=$((i+1))
+    dead && exit 0
     [ "$i" -gt "${BATTERY_TIMEOUT:-600}" ] && break
   done
   echo "stop"
 } | ./gradlew runLabServer $GRADLE_ARGS -q > test/last-run.log 2>&1 || true
+[ -n "${PRIORITY_JOB:-}" ] && kill "$PRIORITY_JOB" 2>/dev/null || true
 
 if ! grep -q 'Done (' test/last-run.log; then
   echo "FEJL: serveren bootede aldrig - se test/last-run.log"

@@ -59,6 +59,16 @@ public final class ShadowScan {
     public static Object2IntMap<Structure> parse(CollectFields collector, ChunkPos pos,
             ResourceKey<Level> dimension, Optional<Identifier> generatorTypeName,
             DataFixer fixer, RegistryAccess registryAccess) {
+        return parse(collector, pos, dimension, generatorTypeName, fixer, registryAccess, true);
+    }
+
+    /**
+     * @param asVanilla leave out the starts vanilla itself ignores
+     *                  (VersionCompat.storedStartsCount); false reads what is stored
+     */
+    private static Object2IntMap<Structure> parse(CollectFields collector, ChunkPos pos,
+            ResourceKey<Level> dimension, Optional<Identifier> generatorTypeName,
+            DataFixer fixer, RegistryAccess registryAccess, boolean asVanilla) {
         Tag result = collector.getResult();
         if (!(result instanceof CompoundTag chunkTag)) {
             return null;
@@ -72,6 +82,9 @@ public final class ShadowScan {
         } catch (Exception e) {
             LOGGER.warn("Failed to partially datafix chunk {}", pos, e);
             return SCAN_FAILED;
+        }
+        if (asVanilla && !VersionCompat.storedStartsCount(fixed)) {
+            return null;
         }
         Optional<CompoundTag> starts = fixed.getCompound("structures").flatMap(t -> t.getCompound("starts"));
         if (starts.isEmpty()) {
@@ -103,7 +116,11 @@ public final class ShadowScan {
         return known;
     }
 
-    /** Blocking scan+parse for the server-thread tripwire; never used off-thread. */
+    /**
+     * Blocking scan+parse for the server-thread tripwire; never used off-thread.
+     * It reads every stored start: the tripwire's own probes stop at the status
+     * whose starts 26.4 ignores.
+     */
     public static Object2IntMap<Structure> scanBlocking(ServerLevel level, ChunkPos pos) {
         CollectFields collector = newCollector();
         try {
@@ -113,7 +130,7 @@ public final class ShadowScan {
         }
         return parse(collector, pos, level.dimension(),
                 level.getChunkSource().getGenerator().getTypeNameForDataFixer(),
-                level.getServer().getFixerUpper(), level.registryAccess());
+                level.getServer().getFixerUpper(), level.registryAccess(), false);
     }
 
     /** Indirection kept tiny so the mixin-free jar has one vanilla-static call site. */

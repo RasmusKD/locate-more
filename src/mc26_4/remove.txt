@@ -1,0 +1,2 @@
+# Vanilla's template palette cache is concurrent from 26.4 on
+java/com/rasmus/locatemore/mixin/StructureTemplatePaletteMixin.java

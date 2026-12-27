@@ -15,7 +15,6 @@ import java.util.stream.Collectors;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.arguments.ResourceOrTagArgument;
-import net.minecraft.commands.arguments.ResourceOrTagKeyArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
@@ -108,16 +107,14 @@ final class NearSearch {
     static int structureNearStructure(CommandContext<CommandSourceStack> ctx)
             throws CommandSyntaxException {
         CommandSourceStack source = ctx.getSource();
-        var a = ResourceOrTagKeyArgument.getResourceOrTagKey(
-                ctx, "structure", Registries.STRUCTURE, LocateMore.ERROR_STRUCTURE_INVALID);
-        var b = ResourceOrTagKeyArgument.getResourceOrTagKey(
-                ctx, "other", Registries.STRUCTURE, LocateMore.ERROR_STRUCTURE_INVALID);
+        StructureTarget a = StructureTarget.get(ctx, "structure");
+        StructureTarget b = StructureTarget.get(ctx, "other");
         int radius = radiusArg(ctx);
-        HolderSet<Structure> aHolders = LocateMore.resolveStructures(source, a);
-        HolderSet<Structure> bHolders = LocateMore.resolveStructures(source, b);
+        HolderSet<Structure> aHolders = a.resolve();
+        HolderSet<Structure> bHolders = b.resolve();
         ServerLevel level = source.getLevel();
-        NearSearch run = new NearSearch(source, LocateMore.structurePrintable(a),
-                LocateMore.structurePrintable(b), radius,
+        NearSearch run = new NearSearch(source, a.printable(),
+                b.printable(), radius,
                 self -> self.structureBatcher(level, aHolders), center ->
                         AsyncLocate.startForApi(level, bHolders, center, 1,
                                         new LocateMoreApi.SearchOptions(radius, true, 10_000, List.of()))
@@ -130,18 +127,17 @@ final class NearSearch {
     static int structureNearBiome(CommandContext<CommandSourceStack> ctx)
             throws CommandSyntaxException {
         CommandSourceStack source = ctx.getSource();
-        var a = ResourceOrTagKeyArgument.getResourceOrTagKey(
-                ctx, "structure", Registries.STRUCTURE, LocateMore.ERROR_STRUCTURE_INVALID);
+        StructureTarget a = StructureTarget.get(ctx, "structure");
         ResourceOrTagArgument.Result<Biome> b = ResourceOrTagArgument.getResourceOrTag(
                 ctx, "biome", Registries.BIOME);
         int radius = radiusArg(ctx);
-        HolderSet<Structure> aHolders = LocateMore.resolveStructures(source, a);
+        HolderSet<Structure> aHolders = a.resolve();
         ServerLevel level = source.getLevel();
         Set<Holder<Biome>> targets = resolveBiomes(source, b);
         if (targets == null) {
             return 0;
         }
-        NearSearch run = new NearSearch(source, LocateMore.structurePrintable(a),
+        NearSearch run = new NearSearch(source, a.printable(),
                 b.asPrintable(), radius,
                 self -> self.structureBatcher(level, aHolders), biomeProbe(level, targets, radius));
         return run.begin();
@@ -193,7 +189,7 @@ final class NearSearch {
         return center -> {
             int[] sampleYs = Mth.outFromOrigin(center.getY(), minY, maxY, 64).toArray();
             return CompletableFuture.supplyAsync(
-                    () -> BiomeLocate.anyWithin(biomeSource, sampler, sampleYs, targets,
+                    () -> BiomeLocate.anyWithin(biomeSource, sampler.cursor(false), sampleYs, targets,
                             center, radius),
                     AsyncLocate.sharedMathPool());
         };

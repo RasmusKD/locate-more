@@ -13,6 +13,7 @@ moves the decision elsewhere, which the constant-pool audit sees.
 | `SetDraw.order` | the weighted without-replacement draw in `ChunkGenerator.createStructures` (`WorldgenRandom` + `setLargeFeatureSeed`, weight-subtraction roll, remove and retry on rejection); the multi-set trust rests on this | replication | wrong structure type or false absences in shared placements |
 | `ShadowScan.parse` | `StructureCheck.tryLoadFromStorage` (NBT shape, datafix context) | replication | wrong absences (status-gated: an unrecognized format on a decided chunk fails to a load, not into the math) |
 | `structureCanStart` / `mathCanStart` | `Structure.generate` calling the same `findValidGenerationPoint` (all math trust rests on this) | contract | wrong positions, only if the decision moves |
+| `ClimateMetric`, `ProvenRejection`, `RivalCheck`, `ColumnBand` | `Climate.Parameter.distance`, `Climate.ParameterPoint.fitness` and the biome tree's pick (26.4: half-open intervals, an offset counts as at least 1) | replication | missing or false biome hits |
 | `StructurePlacement.isStructureChunk` calls in both engines | `ChunkGenerator.createStructures` calling the same composed filter | contract | wrong candidates, only if the entry point changes |
 
 ## 2. Mapping-fragile surfaces
@@ -33,16 +34,12 @@ Boots the dev server on seed 20260821, runs the battery in `test/commands.txt`
 mod, and the parse tripwire), and diffs the coordinates against
 `test/golden/<mc-version>.txt`. Empty diff = ship.
 
-The run tests the version in gradle.properties. The jar supports two, so
-every release must run the harness for BOTH: make a worktree, flip
-minecraft_version and fabric_version in its gradle.properties, and run the
-harness there (the goldens are per-version files, so both can be blessed
-and diffed independently). When the two goldens are identical, worldgen
-did not move between the versions and the dual-version claim is proven
-rather than assumed; when they differ, each version's golden records its
-own truth.
+`test/run-both.sh` runs all four supported versions: 26.1.2 and 26.2 (one jar),
+26.3 and 26.4.1. The goldens are per-version files. When two of them are
+identical, worldgen did not move between those versions; when they differ,
+each records its own truth.
 
-`MC_TARGET=26.3 test/run.sh` runs the 26.3 variant. `test/oracle.py` is the
+`MC_TARGET=26.3 test/run.sh` runs the 26.3 variant, `MC_TARGET=26.4` the 26.4 one. `test/oracle.py` is the
 stronger check: it asks LocateMore and unmodified vanilla (`lmlab bypass on`)
 the same plain `/locate` at fixed origins and classifies each pair (same, none,
 mod_nearer, mod_beyond, VIOLATION); stage 2 re-asks vanilla from every
@@ -71,3 +68,11 @@ server on the same seed (`/locate structure ...` at 0,100,0):
   vanilla's independent path over the 20 nearest.
 
 These catch drift after release; the differential run catches it before.
+
+## Comparing speed
+
+Put the old and the new checkout on the same drive, run the same battery
+(`BATTERY=<file> RAW_ONLY=1 test/run.sh`) on them alternately, and compare the
+fastest time per command over several runs. Repeated structure searches mostly
+read chunk files, so another drive alone can triple them, and a busy machine
+moves single runs by a factor of two.

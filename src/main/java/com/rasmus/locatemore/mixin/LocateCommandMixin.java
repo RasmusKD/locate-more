@@ -4,6 +4,7 @@ import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.rasmus.locatemore.BiomeLocate;
 import com.rasmus.locatemore.LocateMore;
 import com.rasmus.locatemore.LocateMoreGameRules;
+import com.rasmus.locatemore.StructureTarget;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.arguments.ResourceOrTagArgument;
 import net.minecraft.commands.arguments.ResourceOrTagKeyArgument;
@@ -35,10 +36,10 @@ public class LocateCommandMixin {
             ResourceOrTagKeyArgument.Result<Structure> resourceOrTag,
             CallbackInfoReturnable<Integer> cir) throws CommandSyntaxException {
         if (!LocateMoreGameRules.enabled(source.getLevel()) || LocateMore.labBypass()
-                || !LocateMore.vanillaAsyncSupported(source, resourceOrTag)) {
+                || !LocateMore.vanillaAsyncSupported(source, StructureTarget.of(source, resourceOrTag))) {
             return;
         }
-        cir.setReturnValue(LocateMore.vanillaLocateAsync(source, resourceOrTag));
+        cir.setReturnValue(LocateMore.vanillaLocateAsync(source, StructureTarget.of(source, resourceOrTag)));
     }
 
     /**

@@ -1,6 +1,6 @@
 # Version splits
 
-One source tree, two jar variants. The 26.1/26.2 jar declines 26.3 in `fabric.mod.json`; the 26.3 jar (`minecraft >=26.3`) is ported and proven by the
+One source tree, three jar variants, each declining the other lines in `fabric.mod.json`. The 26.3 jar (`minecraft >=26.3 <26.4`) is ported and proven by the
 differential and the vanilla oracle (see below). Add new finds here.
 
 ## Build layout
@@ -80,3 +80,19 @@ gave. The client gametest (`src/gametest`, run through the WSL2 + Xvfb wrapper) 
 village x3, pillager outpost, desert, lush caves and `poi #minecraft:village` x3 all answer in chat.
 
 Full 26.3 table: kept with the `minecraft-mods` skill.
+
+## 26.4 is a separate jar
+
+`./gradlew build -PmcTarget=26.4` produces `locatemore-X.Y.Z+26.4.jar` (pins in `gradle-26.4.properties`, `minecraft >=26.4`, Fabric
+Loader 0.20 or later). The layers stack: `src/mc26_4` over `src/mc26_3` over `src/main`, and the last same-named file wins.
+
+| What | Up to 26.3 | 26.4 | Fix |
+|---|---|---|---|
+| Command arguments | Brigadier's `IntegerArgumentType.integer()`, `StringArgumentType.word()` | refused when the tree is built (`Invalid argument type`): `net.minecraft.commands.arguments.IntegerArgument`, `StringArgument` | `Args` |
+| Command requirements | any `Predicate` | only `PermissionProviderCheck` or Fabric's `PermissionPredicates` (`Unsupported predicate`) | `Perms` |
+| Command suggestions | any `SuggestionProvider` | only `CustomSuggestion` (`Invalid suggestion type`); server data through `SuggestionProviders.serverOnly` | `Args.suggesting` |
+| Climate intervals | closed | the maximum is exclusive, and a point's offset is measured the same way, so offset 0 costs one step in the biome tree | `ClimateMetric` |
+| Biome lookup type | `BiomeResolver` | `NoiseBiomeResolver` | `VersionCompat` |
+| Tag or id argument | `ResourceOrTagKeyArgument` | gone; `ResourceOrTagArgument` | `StructureTarget`, `VersionCompat.biomeNode` |
+| Stored structure starts | used whenever present | ignored for a chunk at or before `structure_starts` | `VersionCompat.storedStartsCount` |
+| Invalid starts | `StructureStart.isValid()` | gone; an absent start is null | `VersionCompat.startForStructure` |

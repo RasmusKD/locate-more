@@ -110,9 +110,9 @@ final class Marks {
 
     /** Existing mark names as suggestions on every name slot. */
     static java.util.concurrent.CompletableFuture<com.mojang.brigadier.suggestion.Suggestions> suggest(
-            CommandContext<CommandSourceStack> ctx,
+            net.minecraft.world.entity.Entity entity,
             com.mojang.brigadier.suggestion.SuggestionsBuilder builder) {
-        if (ctx.getSource().getEntity() instanceof ServerPlayer player) {
+        if (entity instanceof ServerPlayer player) {
             for (String name : new TreeMap<>(player.getAttachedOrElse(MARKS, Map.of())).keySet()) {
                 if (name.startsWith(builder.getRemaining())) {
                     builder.suggest(name);

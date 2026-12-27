@@ -48,6 +48,7 @@ BIOMES = [
     "minecraft:taiga", "minecraft:swamp", "minecraft:snowy_plains", "minecraft:mushroom_fields",
     "minecraft:cherry_grove", "minecraft:dark_forest", "minecraft:lush_caves",
     "minecraft:dripstone_caves", "minecraft:deep_dark",
+    "minecraft:ice_spikes", "minecraft:eroded_badlands", "minecraft:sulfur_caves", "minecraft:ice_caves",
 ]
 NETHER_BIOMES = ["minecraft:nether_wastes", "minecraft:soul_sand_valley", "minecraft:warped_forest",
                  "minecraft:crimson_forest", "minecraft:basalt_deltas"]

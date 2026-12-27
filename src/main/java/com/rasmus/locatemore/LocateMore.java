@@ -22,7 +22,6 @@ import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.arguments.ResourceOrTagKeyArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
@@ -92,8 +91,6 @@ public class LocateMore implements ModInitializer {
         labBypass = value;
     }
 
-    static final DynamicCommandExceptionType ERROR_STRUCTURE_INVALID = new DynamicCommandExceptionType(
-            id -> Component.translatableEscape("commands.locate.structure.invalid", id));
     private static final DynamicCommandExceptionType ERROR_STRUCTURE_NOT_FOUND = new DynamicCommandExceptionType(
             id -> Component.translatableEscape("commands.locate.structure.not_found", id));
 
@@ -154,10 +151,10 @@ public class LocateMore implements ModInitializer {
             LOGGER.warn("Another mod already registered a 'count' argument on /locate structure; skipping graft");
         } else {
             structureArg.addChild(
-                    RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("count", IntegerArgumentType.integer(1, Config.maxCount()))
+                    RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("count", Args.integer(1, Config.maxCount()))
                             .executes(LocateMore::locateAsync)
                             .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("min_distance",
-                                            IntegerArgumentType.integer(0, 1_000_000))
+                                            Args.integer(0, 1_000_000))
                                     .executes(LocateMore::locateAsyncMinDistance))
                             .build());
         }
@@ -170,13 +167,13 @@ public class LocateMore implements ModInitializer {
             LOGGER.warn("Another mod already registered a 'count' argument on /locate biome; skipping graft");
         } else {
             biomeArg.addChild(
-                    RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("count", IntegerArgumentType.integer(1, Config.maxCount()))
+                    RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("count", Args.integer(1, Config.maxCount()))
                             .executes(ctx -> BiomeLocate.start(ctx.getSource(),
                                     net.minecraft.commands.arguments.ResourceOrTagArgument.getResourceOrTag(
                                             ctx, "biome", Registries.BIOME),
                                     IntegerArgumentType.getInteger(ctx, "count")))
                             .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("min_distance",
-                                            IntegerArgumentType.integer(0, 1_000_000))
+                                            Args.integer(0, 1_000_000))
                                     .executes(ctx -> BiomeLocate.start(ctx.getSource(),
                                             net.minecraft.commands.arguments.ResourceOrTagArgument.getResourceOrTag(
                                                     ctx, "biome", Registries.BIOME),
@@ -193,13 +190,13 @@ public class LocateMore implements ModInitializer {
             LOGGER.warn("Another mod already registered a 'count' argument on /locate poi; skipping graft");
         } else {
             poiArg.addChild(
-                    RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("count", IntegerArgumentType.integer(1, Config.maxCount()))
+                    RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("count", Args.integer(1, Config.maxCount()))
                             .executes(ctx -> PoiLocate.start(ctx.getSource(),
                                     net.minecraft.commands.arguments.ResourceOrTagArgument.getResourceOrTag(
                                             ctx, "poi", Registries.POINT_OF_INTEREST_TYPE),
                                     IntegerArgumentType.getInteger(ctx, "count"), 0))
                             .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("min_distance",
-                                            IntegerArgumentType.integer(0, 1_000_000))
+                                            Args.integer(0, 1_000_000))
                                     .executes(ctx -> PoiLocate.start(ctx.getSource(),
                                             net.minecraft.commands.arguments.ResourceOrTagArgument.getResourceOrTag(
                                                     ctx, "poi", Registries.POINT_OF_INTEREST_TYPE),
@@ -218,17 +215,6 @@ public class LocateMore implements ModInitializer {
      * even after Mojang fixes their side.
      */
     /**
-     * Permission node with vanilla fallback: without a permissions mod this
-     * is exactly the old op-level-2 check; with one (LuckPerms etc.) servers
-     * can hand out the subcommands individually, e.g. track/compass to
-     * moderators without prune/verify.
-     */
-    private static java.util.function.Predicate<CommandSourceStack> perm(String node) {
-        return me.lucko.fabric.api.permissions.v0.Permissions.require(
-                "locatemore." + node, net.minecraft.server.permissions.PermissionLevel.GAMEMASTERS);
-    }
-
-    /**
      * Every subcommand registers twice: under /locatemore, whose nodes a
      * permissions mod can grant individually, and grafted onto vanilla's
      * /locate root as the default spelling. The alias cannot replace the
@@ -237,17 +223,15 @@ public class LocateMore implements ModInitializer {
      */
     private static void registerDebugCommand(CommandDispatcher<CommandSourceStack> dispatcher,
             net.minecraft.commands.CommandBuildContext buildContext) {
-        var track = perm("track");
-        var compass = perm("compass");
-        var prune = perm("prune");
-        var verify = perm("verify");
-        var near = perm("near");
-        var mark = perm("mark");
+        var track = Perms.anyOf("track");
+        var compass = Perms.anyOf("compass");
+        var prune = Perms.anyOf("prune");
+        var verify = Perms.anyOf("verify");
+        var near = Perms.anyOf("near");
+        var mark = Perms.anyOf("mark");
         dispatcher.register(LiteralArgumentBuilder.<CommandSourceStack>literal("locatemore")
                 // The root shows up whenever any subcommand would.
-                .requires(source -> track.test(source) || compass.test(source)
-                        || prune.test(source) || verify.test(source) || near.test(source)
-                        || mark.test(source))
+                .requires(Perms.anyOf("track", "compass", "prune", "verify", "near", "mark"))
                 .then(nearTree(buildContext).requires(near))
                 .then(trackTree().requires(track))
                 .then(compassTree().requires(compass))
@@ -260,14 +244,14 @@ public class LocateMore implements ModInitializer {
 
     private static void graftSubcommands(CommandNode<CommandSourceStack> locate,
             net.minecraft.commands.CommandBuildContext buildContext) {
-        graftAlias(locate, "near", nearTree(buildContext).requires(perm("near")));
-        graftAlias(locate, "track", trackTree().requires(perm("track")));
-        graftAlias(locate, "compass", compassTree().requires(perm("compass")));
-        graftAlias(locate, "mark", markTree().requires(perm("mark")));
-        graftAlias(locate, "marks", marksTree().requires(perm("mark")));
-        graftAlias(locate, "unmark", unmarkTree().requires(perm("mark")));
-        graftAlias(locate, "prune", pruneTree().requires(perm("prune")));
-        graftAlias(locate, "verify", verifyTree().requires(perm("verify")));
+        graftAlias(locate, "near", nearTree(buildContext).requires(Perms.anyOf("near")));
+        graftAlias(locate, "track", trackTree().requires(Perms.anyOf("track")));
+        graftAlias(locate, "compass", compassTree().requires(Perms.anyOf("compass")));
+        graftAlias(locate, "mark", markTree().requires(Perms.anyOf("mark")));
+        graftAlias(locate, "marks", marksTree().requires(Perms.anyOf("mark")));
+        graftAlias(locate, "unmark", unmarkTree().requires(Perms.anyOf("mark")));
+        graftAlias(locate, "prune", pruneTree().requires(Perms.anyOf("prune")));
+        graftAlias(locate, "verify", verifyTree().requires(Perms.anyOf("verify")));
     }
 
     private static void graftAlias(CommandNode<CommandSourceStack> locate, String name,
@@ -283,39 +267,34 @@ public class LocateMore implements ModInitializer {
             net.minecraft.commands.CommandBuildContext buildContext) {
         return LiteralArgumentBuilder.<CommandSourceStack>literal("near")
                 .then(LiteralArgumentBuilder.<CommandSourceStack>literal("structure")
-                        .then(RequiredArgumentBuilder.<CommandSourceStack, ResourceOrTagKeyArgument.Result<Structure>>argument(
-                                        "structure", ResourceOrTagKeyArgument.resourceOrTagKey(Registries.STRUCTURE))
+                        .then(StructureTarget.node("structure")
                                 .then(LiteralArgumentBuilder.<CommandSourceStack>literal("structure")
-                                        .then(RequiredArgumentBuilder.<CommandSourceStack, ResourceOrTagKeyArgument.Result<Structure>>argument(
-                                                        "other", ResourceOrTagKeyArgument.resourceOrTagKey(Registries.STRUCTURE))
+                                        .then(StructureTarget.node("other")
                                                 .executes(NearSearch::structureNearStructure)
                                                 .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument(
-                                                                "radius", IntegerArgumentType.integer(32, 2048))
+                                                                "radius", Args.integer(32, 2048))
                                                         .executes(NearSearch::structureNearStructure))))
                                 .then(LiteralArgumentBuilder.<CommandSourceStack>literal("biome")
-                                        .then(RequiredArgumentBuilder.<CommandSourceStack, net.minecraft.commands.arguments.ResourceOrTagArgument.Result<net.minecraft.world.level.biome.Biome>>argument(
-                                                        "biome", net.minecraft.commands.arguments.ResourceOrTagArgument.resourceOrTag(buildContext, Registries.BIOME))
+                                        .then(VersionCompat.biomeNode("biome", buildContext)
                                                 .executes(NearSearch::structureNearBiome)
                                                 .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument(
-                                                                "radius", IntegerArgumentType.integer(32, 2048))
+                                                                "radius", Args.integer(32, 2048))
                                                         .executes(NearSearch::structureNearBiome))))))
                 .then(LiteralArgumentBuilder.<CommandSourceStack>literal("biome")
-                        .then(RequiredArgumentBuilder.<CommandSourceStack, net.minecraft.commands.arguments.ResourceOrTagArgument.Result<net.minecraft.world.level.biome.Biome>>argument(
-                                        "biome", net.minecraft.commands.arguments.ResourceOrTagArgument.resourceOrTag(buildContext, Registries.BIOME))
+                        .then(VersionCompat.biomeNode("biome", buildContext)
                                 .then(LiteralArgumentBuilder.<CommandSourceStack>literal("biome")
-                                        .then(RequiredArgumentBuilder.<CommandSourceStack, net.minecraft.commands.arguments.ResourceOrTagArgument.Result<net.minecraft.world.level.biome.Biome>>argument(
-                                                        "other", net.minecraft.commands.arguments.ResourceOrTagArgument.resourceOrTag(buildContext, Registries.BIOME))
+                                        .then(VersionCompat.biomeNode("other", buildContext)
                                                 .executes(NearSearch::biomeNearBiome)
                                                 .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument(
-                                                                "radius", IntegerArgumentType.integer(32, 2048))
+                                                                "radius", Args.integer(32, 2048))
                                                         .executes(NearSearch::biomeNearBiome))))));
     }
 
     private static LiteralArgumentBuilder<CommandSourceStack> trackTree() {
         return LiteralArgumentBuilder.<CommandSourceStack>literal("track")
                 .then(RequiredArgumentBuilder.<CommandSourceStack, String>argument("mark",
-                                com.mojang.brigadier.arguments.StringArgumentType.word())
-                        .suggests(Marks::suggest)
+                                Args.word())
+                        .suggests(Args.suggesting(Marks::suggest))
                         .executes(Marks::trackByName))
                 .then(LiteralArgumentBuilder.<CommandSourceStack>literal("off").executes(ctx -> {
                     if (ctx.getSource().getEntity() instanceof net.minecraft.server.level.ServerPlayer player
@@ -325,11 +304,11 @@ public class LocateMore implements ModInitializer {
                     }
                     return 1;
                 }))
-                .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("x", IntegerArgumentType.integer())
-                        .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("y", IntegerArgumentType.integer())
-                                .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("z", IntegerArgumentType.integer())
+                .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("x", Args.integer())
+                        .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("y", Args.integer())
+                                .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("z", Args.integer())
                                         .then(RequiredArgumentBuilder.<CommandSourceStack, String>argument("name",
-                                                        com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+                                                        Args.rest())
                                                 .executes(ctx -> {
                                                     if (ctx.getSource().getEntity()
                                                             instanceof net.minecraft.server.level.ServerPlayer player) {
@@ -347,14 +326,14 @@ public class LocateMore implements ModInitializer {
     private static LiteralArgumentBuilder<CommandSourceStack> compassTree() {
         return LiteralArgumentBuilder.<CommandSourceStack>literal("compass")
                 .then(RequiredArgumentBuilder.<CommandSourceStack, String>argument("mark",
-                                com.mojang.brigadier.arguments.StringArgumentType.word())
-                        .suggests(Marks::suggest)
+                                Args.word())
+                        .suggests(Args.suggesting(Marks::suggest))
                         .executes(Marks::compassByName))
-                .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("x", IntegerArgumentType.integer())
-                        .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("y", IntegerArgumentType.integer())
-                                .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("z", IntegerArgumentType.integer())
+                .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("x", Args.integer())
+                        .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("y", Args.integer())
+                                .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("z", Args.integer())
                                         .then(RequiredArgumentBuilder.<CommandSourceStack, String>argument("name",
-                                                        com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+                                                        Args.rest())
                                                 .executes(HitPresentation::giveCompass)))));
     }
 
@@ -365,8 +344,8 @@ public class LocateMore implements ModInitializer {
         return LiteralArgumentBuilder.<CommandSourceStack>literal("mark")
                 .executes(Marks::list)
                 .then(RequiredArgumentBuilder.<CommandSourceStack, String>argument("name",
-                                com.mojang.brigadier.arguments.StringArgumentType.word())
-                        .suggests(Marks::suggest)
+                                Args.word())
+                        .suggests(Args.suggesting(Marks::suggest))
                         .executes(Marks::set));
     }
 
@@ -378,8 +357,8 @@ public class LocateMore implements ModInitializer {
     private static LiteralArgumentBuilder<CommandSourceStack> unmarkTree() {
         return LiteralArgumentBuilder.<CommandSourceStack>literal("unmark")
                 .then(RequiredArgumentBuilder.<CommandSourceStack, String>argument("name",
-                                com.mojang.brigadier.arguments.StringArgumentType.word())
-                        .suggests(Marks::suggest)
+                                Args.word())
+                        .suggests(Args.suggesting(Marks::suggest))
                         .executes(Marks::remove));
     }
 
@@ -415,8 +394,7 @@ public class LocateMore implements ModInitializer {
 
     private static LiteralArgumentBuilder<CommandSourceStack> verifyTree() {
         return LiteralArgumentBuilder.<CommandSourceStack>literal("verify")
-                .then(RequiredArgumentBuilder.<CommandSourceStack, ResourceOrTagKeyArgument.Result<Structure>>argument(
-                                "structure", ResourceOrTagKeyArgument.resourceOrTagKey(Registries.STRUCTURE))
+                .then(StructureTarget.node("structure")
                         .executes(ctx -> verifyShadow(ctx, 20)));
     }
 
@@ -427,18 +405,10 @@ public class LocateMore implements ModInitializer {
      */
     private static int verifyShadow(CommandContext<CommandSourceStack> ctx, int samples)
             throws CommandSyntaxException {
-        ResourceOrTagKeyArgument.Result<Structure> result = ResourceOrTagKeyArgument.getResourceOrTagKey(
-                ctx, "structure", Registries.STRUCTURE, ERROR_STRUCTURE_INVALID);
+        StructureTarget target = StructureTarget.get(ctx, "structure");
         CommandSourceStack source = ctx.getSource();
         ServerLevel level = source.getLevel();
-        Registry<Structure> registry = level.registryAccess().lookupOrThrow(Registries.STRUCTURE);
-        String printable = result.unwrap().map(
-                key -> key.identifier().toString(),
-                tag -> "#" + tag.location());
-        HolderSet<Structure> holders = result.unwrap().map(
-                key -> registry.get(key).map(holder -> (HolderSet<Structure>) HolderSet.direct(holder)),
-                registry::get
-        ).orElseThrow(() -> ERROR_STRUCTURE_INVALID.create(printable));
+        HolderSet<Structure> holders = target.resolve();
         BlockPos origin = BlockPos.containing(source.getPosition());
         // Deliberately generation-backed (trustMath=false), but on the server
         // thread with an operator waiting: a 10 s budget keeps a pathological
@@ -463,7 +433,7 @@ public class LocateMore implements ModInitializer {
                 shadowMissing++;
             }
         }
-        final String line = "Shadow verify " + printable + ": " + agree + " agree, "
+        final String line = "Shadow verify " + target.printable() + ": " + agree + " agree, "
                 + shadowMissing + " unflushed-or-DRIFT of " + hits.size()
                 + " (run right after a save; nonzero after /save-all means parser drift)";
         source.sendSuccess(() -> Component.literal(line), false);
@@ -472,16 +442,14 @@ public class LocateMore implements ModInitializer {
 
     private static int locateAsync(CommandContext<CommandSourceStack> ctx)
             throws CommandSyntaxException {
-        ResourceOrTagKeyArgument.Result<Structure> result = ResourceOrTagKeyArgument.getResourceOrTagKey(
-                ctx, "structure", Registries.STRUCTURE, ERROR_STRUCTURE_INVALID);
-        return startAsync(ctx.getSource(), result, IntegerArgumentType.getInteger(ctx, "count"), 0);
+        StructureTarget target = StructureTarget.get(ctx, "structure");
+        return startAsync(ctx.getSource(), target, IntegerArgumentType.getInteger(ctx, "count"), 0);
     }
 
     private static int locateAsyncMinDistance(CommandContext<CommandSourceStack> ctx)
             throws CommandSyntaxException {
-        ResourceOrTagKeyArgument.Result<Structure> result = ResourceOrTagKeyArgument.getResourceOrTagKey(
-                ctx, "structure", Registries.STRUCTURE, ERROR_STRUCTURE_INVALID);
-        return startAsync(ctx.getSource(), result, IntegerArgumentType.getInteger(ctx, "count"),
+        StructureTarget target = StructureTarget.get(ctx, "structure");
+        return startAsync(ctx.getSource(), target, IntegerArgumentType.getInteger(ctx, "count"),
                 IntegerArgumentType.getInteger(ctx, "min_distance"));
     }
 
@@ -490,8 +458,8 @@ public class LocateMore implements ModInitializer {
      * LocateCommandMixin: same engine, count 1, zero tick impact.
      */
     public static int vanillaLocateAsync(CommandSourceStack source,
-            ResourceOrTagKeyArgument.Result<Structure> result) throws CommandSyntaxException {
-        return startAsync(source, result, 1, 0);
+            StructureTarget target) throws CommandSyntaxException {
+        return startAsync(source, target, 1, 0);
     }
 
     /**
@@ -502,36 +470,13 @@ public class LocateMore implements ModInitializer {
      * exactly like vanilla, so there is nothing to step aside for.
      */
     public static boolean vanillaAsyncSupported(CommandSourceStack source,
-            ResourceOrTagKeyArgument.Result<Structure> result) {
-        Registry<Structure> registry = source.getLevel().registryAccess().lookupOrThrow(Registries.STRUCTURE);
-        var holders = result.unwrap().map(
-                key -> registry.get(key).map(holder -> (HolderSet<Structure>) HolderSet.direct(holder)),
-                registry::get);
-        return holders.isEmpty() || !hasUnsupportedPlacement(source.getLevel(), holders.get());
+            StructureTarget target) {
+        return target.holders() == null || !hasUnsupportedPlacement(source.getLevel(), target.holders());
     }
 
-    private static int startAsync(CommandSourceStack source,
-            ResourceOrTagKeyArgument.Result<Structure> result, int count, int minDistance)
+    private static int startAsync(CommandSourceStack source, StructureTarget target, int count, int minDistance)
             throws CommandSyntaxException {
-        Registry<Structure> registry = source.getLevel().registryAccess().lookupOrThrow(Registries.STRUCTURE);
-        String printable = structurePrintable(result);
-        HolderSet<Structure> holders = resolveStructures(source, result);
-        return AsyncLocate.start(source, printable, holders, count, minDistance);
-    }
-
-    static String structurePrintable(ResourceOrTagKeyArgument.Result<Structure> result) {
-        return result.unwrap().map(
-                key -> key.identifier().toString(),
-                tag -> "#" + tag.location());
-    }
-
-    static HolderSet<Structure> resolveStructures(CommandSourceStack source,
-            ResourceOrTagKeyArgument.Result<Structure> result) throws CommandSyntaxException {
-        Registry<Structure> registry = source.getLevel().registryAccess().lookupOrThrow(Registries.STRUCTURE);
-        return result.unwrap().map(
-                key -> registry.get(key).map(holder -> (HolderSet<Structure>) HolderSet.direct(holder)),
-                registry::get
-        ).orElseThrow(() -> ERROR_STRUCTURE_INVALID.create(structurePrintable(result)));
+        return AsyncLocate.start(source, target.printable(), target.resolve(), count, minDistance);
     }
 
     /** One confirmed structure, in the order it was found (= distance order in smart mode). */
@@ -622,7 +567,7 @@ public class LocateMore implements ModInitializer {
             }
             ChunkAccess chunk = level.getChunk(chunkTarget.x(), chunkTarget.z(), ChunkStatus.STRUCTURE_STARTS);
             StructureStart start = VersionCompat.startForStructure(structureManager, chunk, structure.value());
-            if (start != null && start.isValid()) {
+            if (start != null) {
                 if (skipKnown) {
                     if (!start.canBeReferenced()) {
                         continue; // vanilla decides referencability, not us

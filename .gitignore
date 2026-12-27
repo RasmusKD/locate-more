@@ -2,6 +2,7 @@
 build/
 .gradle/
 run/
+logs/
 
 # decompiled Mojang sources + audit bundles (never publish)
 audit/

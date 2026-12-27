@@ -42,8 +42,8 @@ same search again):
 | fortress (Nether, multi-set) | 0.04 s | |
 
 Vanilla in the same world: 10 seconds of blocked ticks for 13 of 20. Every
-release is diffed coordinate-for-coordinate against real generation on both
-supported versions before it ships (test/run-both.sh).
+release is diffed coordinate-for-coordinate against real generation on every
+supported version before it ships (test/run-both.sh).
 
 ## Biomes and POIs too
 
@@ -53,6 +53,21 @@ spiral is only approximately nearest). N results are N distinct patches: a
 hit within `biomeSeparationBlocks` (default 512) of an accepted one is
 suppressed. Default radius 12800, double vanilla's, since the extra range
 is pure math.
+
+Few samples need all six climate values. The biome table proves which
+temperatures, humidities and so on rule a biome out by themselves, so the
+first value or two reject most of the map, and the rest are first compared
+with the biome next door before the whole table is searched. A search on the
+seed above, from 0, 0 in a fresh server, against version 1.21.0 (median of
+three alternating runs):
+
+| biome | 1.21.0 | now |
+|---|---|---|
+| 3 eroded_badlands | 4.3 s | 0.24 s |
+| 10 mushroom_fields | 0.74 s | 0.09 s |
+| 3 ice_spikes | 0.35 s | 0.10 s |
+| 5 mangrove_swamp | 0.17 s | 0.04 s |
+| 3 cherry_grove | 0.09 s | 0.01 s |
 
 `/locate poi` searches ALL explored terrain instead of vanilla's 256-block
 radius, reading the poi storage off-thread, and never pins poi data in
@@ -121,6 +136,6 @@ every line uses vanilla translation keys.
 
 ## Versions
 
-The `+26.1` jar runs on 26.1.2 and 26.2; the `+26.3` jar runs on 26.3 (see VERSIONS.md). Fabric, requires Fabric API. MIT license.
+The `+26.1` jar runs on 26.1.2 and 26.2; the `+26.3` jar runs on 26.3 and the `+26.4` jar on 26.4 and 26.4.1 (see VERSIONS.md). Fabric, requires Fabric API. MIT license.
 Server-side: installed on a server, vanilla clients get everything; in
 singleplayer a client install works.

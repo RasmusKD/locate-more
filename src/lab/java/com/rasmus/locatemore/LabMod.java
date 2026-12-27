@@ -19,7 +19,6 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.commands.arguments.ResourceOrTagKeyArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
@@ -66,8 +65,6 @@ import org.slf4j.LoggerFactory;
  */
 public final class LabMod implements ModInitializer {
     private static final Logger LOGGER = LoggerFactory.getLogger("locatemorelab");
-    private static final DynamicCommandExceptionType STRUCTURE_INVALID = new DynamicCommandExceptionType(
-            id -> Component.literal("Invalid structure " + id));
 
     private static final ArrayDeque<String> PENDING = new ArrayDeque<>();
     private static boolean batteryActive;
@@ -85,30 +82,30 @@ public final class LabMod implements ModInitializer {
     private static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("lmlab")
                 .then(Commands.literal("sync")
-                        .then(Commands.argument("structure", ResourceOrTagKeyArgument.resourceOrTagKey(Registries.STRUCTURE))
-                                .then(Commands.argument("count", IntegerArgumentType.integer(1, 100))
+                        .then(StructureTarget.node("structure")
+                                .then(Commands.argument("count", Args.integer(1, 100))
                                         .executes(LabMod::sync))))
                 .then(Commands.literal("map")
-                        .then(Commands.argument("structure", ResourceOrTagKeyArgument.resourceOrTagKey(Registries.STRUCTURE))
+                        .then(StructureTarget.node("structure")
                                 .executes(LabMod::map)))
                 .then(Commands.literal("bypass")
                         .then(Commands.literal("on").executes(ctx -> bypass(ctx, true)))
                         .then(Commands.literal("off").executes(ctx -> bypass(ctx, false))))
                 .then(Commands.literal("ranges").executes(LabMod::ranges))
                 .then(Commands.literal("climate")
-                        .then(Commands.argument("x", IntegerArgumentType.integer())
-                                .then(Commands.argument("y", IntegerArgumentType.integer())
-                                        .then(Commands.argument("z", IntegerArgumentType.integer())
-                                                .then(Commands.argument("biome", StringArgumentType.greedyString())
+                        .then(Commands.argument("x", Args.integer())
+                                .then(Commands.argument("y", Args.integer())
+                                        .then(Commands.argument("z", Args.integer())
+                                                .then(Commands.argument("biome", Args.rest())
                                                         .executes(LabMod::climate))))))
                 .then(Commands.literal("pause")
-                        .then(Commands.argument("ticks", IntegerArgumentType.integer(1, 100000))
+                        .then(Commands.argument("ticks", Args.integer(1, 100000))
                                 .executes(ctx -> {
                                     pauseRemaining = IntegerArgumentType.getInteger(ctx, "ticks");
                                     return pauseRemaining;
                                 })))
                 .then(Commands.literal("battery")
-                        .then(Commands.argument("file", StringArgumentType.string()).executes(LabMod::battery))));
+                        .then(Commands.argument("file", Args.string()).executes(LabMod::battery))));
     }
 
     private static int bypass(CommandContext<CommandSourceStack> ctx, boolean on) {
@@ -119,14 +116,9 @@ public final class LabMod implements ModInitializer {
 
     private static HolderSet<Structure> holders(CommandContext<CommandSourceStack> ctx, String[] printableOut)
             throws CommandSyntaxException {
-        ResourceOrTagKeyArgument.Result<Structure> result = ResourceOrTagKeyArgument.getResourceOrTagKey(
-                ctx, "structure", Registries.STRUCTURE, STRUCTURE_INVALID);
-        Registry<Structure> registry = ctx.getSource().getLevel().registryAccess().lookupOrThrow(Registries.STRUCTURE);
-        printableOut[0] = result.unwrap().map(key -> key.identifier().toString(), tag -> "#" + tag.location());
-        return result.unwrap().map(
-                key -> registry.get(key).map(holder -> (HolderSet<Structure>) HolderSet.direct(holder)),
-                registry::get
-        ).orElseThrow(() -> STRUCTURE_INVALID.create(printableOut[0]));
+        StructureTarget target = StructureTarget.get(ctx, "structure");
+        printableOut[0] = target.printable();
+        return target.resolve();
     }
 
     private static Component line(int number, BlockPos pos, String tail) {
@@ -279,11 +271,7 @@ public final class LabMod implements ModInitializer {
                     + inside(proven, q[dim]));
         }
         BiomeLocate.Prefilter prefilter = BiomeLocate.buildPrefilter(multiNoise, java.util.Set.of(target), climate);
-        if (prefilter == null) {
-            report(source, "CLIMATE prefilter: none");
-        } else {
-            report(source, "CLIMATE prefilter: " + prefilter.describe(q));
-        }
+        report(source, "CLIMATE prefilter: " + prefilter.describe(q));
         return 1;
     }
 

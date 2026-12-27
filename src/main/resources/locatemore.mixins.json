@@ -8,7 +8,8 @@
     "MinecraftServerAccessor",
     "MultiNoiseBiomeSourceInvoker",
     "SectionStorageAccessor",
-    "SectionStorageMixin"
+    "SectionStorageMixin",
+    "StructureTemplatePaletteMixin"
   ],
   "injectors": {
     "defaultRequire": 1

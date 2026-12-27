@@ -38,7 +38,7 @@ final class HitPresentation {
                     me.lucko.fabric.api.permissions.v0.Permissions.check(source,
                             "locatemore.compass", net.minecraft.server.permissions.PermissionLevel.GAMEMASTERS),
                     net.minecraft.commands.Commands.hasPermission(
-                            net.minecraft.commands.Commands.LEVEL_GAMEMASTERS).test(source));
+                            VersionCompat.GAMEMASTERS).test(source));
         }
     }
 
