@@ -34,11 +34,15 @@ import net.minecraft.world.level.biome.Climate;
  * picked: the rejection holds for every y sample of the column, on any
  * datapack, with no referee. All arithmetic is on vanilla's own quantized
  * longs, so the proof is exact.
+ *
+ * <p>Where the version's distance is not the plain interval distance
+ * (ClimateMetric), dist(P, x) = dist(core of P, x) + extra of P per dimension.
+ * The projection is then onto T's core and J must also satisfy
+ * extra_J <= extra_T in each of the five other dimensions, which keeps
+ * dist(J, w) <= dist(T, w); in dimension d itself J costs extra_J^2 and T at
+ * least (gap + extra_T)^2.
  */
 final class ProvenRejection {
-
-    private ProvenRejection() {
-    }
 
     /** Dimension order shared with ClimateAccess: 0 temperature, 1 humidity,
      * 2 continentalness, 3 erosion, 4 weirdness, 5 depth. */
@@ -55,7 +59,7 @@ final class ProvenRejection {
 
     /** Vanilla's fitness of a parameter point for a quantized six-value sample (dimension order above). */
     static long fitness(Climate.ParameterPoint point, long[] sample) {
-        long sum = point.offset() * point.offset();
+        long sum = ClimateMetric.offsetSquared(point);
         for (int dim = 0; dim < 6; dim++) {
             long d = parameter(point, dim).distance(sample[dim]);
             sum += d * d;
@@ -63,18 +67,90 @@ final class ProvenRejection {
         return sum;
     }
 
-    /** One parameter point flattened: min/max per dimension and the squared offset. */
-    private record Box(long[] min, long[] max, long offsetSquared) {
+    /** One parameter point flattened: core interval and extra cost per dimension and squared offset (ClimateMetric). */
+    private record Box(long[] min, long[] max, long[] extra, long offsetSquared) {
         static Box of(Climate.ParameterPoint point) {
             long[] min = new long[6];
             long[] max = new long[6];
+            long[] extra = new long[6];
             for (int d = 0; d < 6; d++) {
                 Climate.Parameter p = parameter(point, d);
-                min[d] = p.min();
-                max[d] = p.max();
+                min[d] = ClimateMetric.min(p);
+                max[d] = ClimateMetric.max(p);
+                extra[d] = ClimateMetric.extra(p);
             }
-            return new Box(min, max, point.offset() * point.offset());
+            return new Box(min, max, extra, ClimateMetric.offsetSquared(point));
         }
+
+        /** The core intervals of the five dimensions other than {@code dim}, as [k][min,max]. */
+        long[][] without(int dim) {
+            long[][] out = new long[5][];
+            int k = 0;
+            for (int d = 0; d < 6; d++) {
+                if (d != dim) {
+                    out[k++] = new long[]{min[d], max[d]};
+                }
+            }
+            return out;
+        }
+    }
+
+    /**
+     * A non-target point that can take part in covering a target's box:
+     * {@code dim} is the one dimension in which it does not (its interval
+     * misses the target's, or it costs more there), or -1 when there is none.
+     */
+    private record Rival(Box box, int dim) {
+    }
+
+    private record Target(Box box, List<Rival> rivals) {
+    }
+
+    /** Whether any target and any non-target point exist; without both there is nothing to prove. */
+    private final boolean provable;
+    private final List<Target> targets = new ArrayList<>();
+    private final List<Box> all = new ArrayList<>();
+
+    private <B> ProvenRejection(List<? extends Pair<Climate.ParameterPoint, B>> points, Predicate<? super B> isTarget) {
+        List<Box> others = new ArrayList<>();
+        for (Pair<Climate.ParameterPoint, B> pair : points) {
+            Box box = Box.of(pair.getFirst());
+            all.add(box);
+            if (isTarget.test(pair.getSecond())) {
+                targets.add(new Target(box, new ArrayList<>()));
+            } else {
+                others.add(box);
+            }
+        }
+        provable = !targets.isEmpty() && !others.isEmpty();
+        // Which rivals can cover which target does not depend on the rejected
+        // value, so it is worked out once for all dimensions.
+        for (Target target : targets) {
+            Box box = target.box;
+            for (Box other : others) {
+                int misses = -1;
+                int count = 0;
+                for (int d = 0; d < 6 && count < 2; d++) {
+                    if (other.max[d] < box.min[d] || box.max[d] < other.min[d] || other.extra[d] > box.extra[d]) {
+                        misses = d;
+                        count++;
+                    }
+                }
+                if (count < 2) {
+                    target.rivals.add(new Rival(other, misses));
+                }
+            }
+        }
+    }
+
+    static <B> ProvenRejection of(List<? extends Pair<Climate.ParameterPoint, B>> points,
+            Predicate<? super B> isTarget) {
+        return new ProvenRejection(points, isTarget);
+    }
+
+    static <B> long[] rejected(int dim, List<? extends Pair<Climate.ParameterPoint, B>> points,
+            Predicate<? super B> isTarget) {
+        return of(points, isTarget).rejected(dim);
     }
 
     /**
@@ -83,19 +159,14 @@ final class ProvenRejection {
      * [min,max] pairs, flattened. Values inside a target interval are never
      * included; values no non-target interval reaches are never included.
      */
-    static <B> long[] rejected(int dim, List<? extends Pair<Climate.ParameterPoint, B>> points,
-            Predicate<? super B> isTarget) {
-        List<Box> targets = new ArrayList<>();
-        List<Box> others = new ArrayList<>();
+    long[] rejected(int dim) {
+        if (!provable) {
+            return new long[0];
+        }
         TreeSet<Long> edges = new TreeSet<>();
-        for (Pair<Climate.ParameterPoint, B> pair : points) {
-            Box box = Box.of(pair.getFirst());
+        for (Box box : all) {
             edges.add(box.min[dim]);
             edges.add(box.max[dim]);
-            (isTarget.test(pair.getSecond()) ? targets : others).add(box);
-        }
-        if (targets.isEmpty() || others.isEmpty()) {
-            return new long[0];
         }
         // Between consecutive edges the set of non-target intervals containing
         // t is constant, and so is "inside some target interval" (target edges
@@ -113,7 +184,7 @@ final class ProvenRejection {
         }
         List<long[]> out = new ArrayList<>();
         for (long[] piece : pieces) {
-            if (proves(dim, piece, targets, others)) {
+            if (proves(dim, piece)) {
                 if (!out.isEmpty() && out.get(out.size() - 1)[1] + 1 == piece[0]) {
                     out.get(out.size() - 1)[1] = piece[1];
                 } else {
@@ -129,63 +200,33 @@ final class ProvenRejection {
         return flat;
     }
 
-    private static boolean proves(int dim, long[] piece, List<Box> targets, List<Box> others) {
-        long t = piece[0];
-        List<Box> containing = new ArrayList<>();
-        for (Box other : others) {
-            if (other.min[dim] <= t && t <= other.max[dim]) {
-                containing.add(other);
+    private boolean proves(int dim, long[] piece) {
+        for (Target target : targets) {
+            if (piece[0] <= target.box.max[dim] && piece[1] >= target.box.min[dim]) {
+                return false;
             }
         }
-        if (containing.isEmpty()) {
-            return false;
-        }
+        long t = piece[0];
         List<long[][]> cover = new ArrayList<>();
-        for (Box target : targets) {
+        for (Target target : targets) {
+            Box box = target.box;
             // The piece lies wholly on one side of every target interval;
             // its nearest value gives the smallest distance.
-            long gap;
-            if (piece[1] < target.min[dim]) {
-                gap = target.min[dim] - piece[1];
-            } else if (piece[0] > target.max[dim]) {
-                gap = piece[0] - target.max[dim];
-            } else {
-                return false;
-            }
-            long budget = gap * gap + target.offsetSquared;
-            long[][] box = project(target, dim);
+            long gap = box.extra[dim] + (piece[1] < box.min[dim] ? box.min[dim] - piece[1] : piece[0] - box.max[dim]);
+            long budget = gap * gap + box.offsetSquared;
             cover.clear();
-            for (Box other : containing) {
-                if (other.offsetSquared < budget && meets(other, target, dim)) {
-                    cover.add(project(other, dim));
+            for (Rival rival : target.rivals) {
+                Box other = rival.box;
+                if ((rival.dim < 0 || rival.dim == dim) && other.min[dim] <= t && t <= other.max[dim]
+                        && other.offsetSquared + other.extra[dim] * other.extra[dim] < budget) {
+                    cover.add(other.without(dim));
                 }
             }
-            if (!covered(box, cover, 0)) {
+            if (!covered(box.without(dim), cover, 0)) {
                 return false;
             }
         }
         return true;
-    }
-
-    private static boolean meets(Box a, Box b, int dim) {
-        for (int d = 0; d < 6; d++) {
-            if (d != dim && (a.max[d] < b.min[d] || b.max[d] < a.min[d])) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /** The box's intervals in the five dimensions other than {@code dim}, as [k][min,max]. */
-    private static long[][] project(Box box, int dim) {
-        long[][] out = new long[5][];
-        int k = 0;
-        for (int d = 0; d < 6; d++) {
-            if (d != dim) {
-                out[k++] = new long[]{box.min[d], box.max[d]};
-            }
-        }
-        return out;
     }
 
     private static boolean intersects(long[][] a, long[][] b) {

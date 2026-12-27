@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -44,8 +43,8 @@ import org.slf4j.LoggerFactory;
  * while it walks a square spiral in 32-block steps and returns the first
  * match, which is only approximately nearest (a ring's corner is farther
  * than the next ring's edge). This walks the same sample grid in exact
- * distance order instead - ring expansion into a priority queue, the
- * structure engine's pattern - and streams the N nearest matches to chat.
+ * distance order instead, one sorted distance band after the other
+ * (ColumnBand), and streams the N nearest matches to chat.
  *
  * <p>Biomes are pure seed math through the climate sampler, so unlike the
  * structure engine there is no disk, no chunk loads and no draw to
@@ -97,7 +96,7 @@ public final class BiomeLocate {
             ACTIVE.clear();
             CLIMATE_TRUSTED.set(true);
             CERTIFIED_TRUSTED.set(true);
-            PROOFS.clear();
+            PREFILTERS.clear();
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             for (Task task : ACTIVE.values()) {
@@ -106,7 +105,7 @@ public final class BiomeLocate {
             ACTIVE.clear();
             CLIMATE_TRUSTED.set(true);
             CERTIFIED_TRUSTED.set(true);
-            PROOFS.clear();
+            PREFILTERS.clear();
             if (worker != null) {
                 worker.shutdownNow();
                 worker = null;
@@ -126,25 +125,35 @@ public final class BiomeLocate {
     private static final AtomicBoolean CERTIFIED_TRUSTED = new AtomicBoolean(true);
 
     /**
-     * Covering proofs per parameter list, target set and dimension (see
-     * ProvenRejection). A proof is a pure function of the parameter list,
-     * which is replaced, never mutated, so the list is keyed by identity;
-     * cleared on datapack reload and server stop.
+     * Prefilters by what they are a pure function of: the parameter list
+     * (replaced, never mutated, so keyed by identity), the target set and the
+     * sampler's bounds. Cleared on datapack reload and server stop.
      */
-    private record ProofKey(Object parameters, Set<Holder<Biome>> candidates, int dim) {
+    private record PrefilterKey(Object parameters, Set<Holder<Biome>> candidates, List<Long> bounds) {
         @Override
         public boolean equals(Object other) {
-            return other instanceof ProofKey key && key.parameters == parameters && key.dim == dim
-                    && key.candidates.equals(candidates);
+            return other instanceof PrefilterKey key && key.parameters == parameters
+                    && key.candidates.equals(candidates) && key.bounds.equals(bounds);
         }
 
         @Override
         public int hashCode() {
-            return (System.identityHashCode(parameters) * 31 + candidates.hashCode()) * 31 + dim;
+            return (System.identityHashCode(parameters) * 31 + candidates.hashCode()) * 31 + bounds.hashCode();
         }
     }
 
-    private static final Map<ProofKey, long[]> PROOFS = new ConcurrentHashMap<>();
+    private static final Map<PrefilterKey, Prefilter> PREFILTERS = new ConcurrentHashMap<>();
+
+    private static PrefilterKey prefilterKey(MultiNoiseBiomeSource multiNoise, Set<Holder<Biome>> candidates,
+            ClimateAccess sampler) {
+        List<Long> bounds = new ArrayList<>(12);
+        for (int dim = 0; dim < 6; dim++) {
+            bounds.add(quantize(sampler.min(dim)));
+            bounds.add(quantize(sampler.max(dim)));
+        }
+        return new PrefilterKey(((com.rasmus.locatemore.mixin.MultiNoiseBiomeSourceInvoker) multiNoise)
+                .locatemore$parameters(), candidates, bounds);
+    }
 
     /**
      * Sized to the shared active-search cap: biome searches are pure math
@@ -211,7 +220,7 @@ public final class BiomeLocate {
      * column within radius of center, walking rings outward, or null. Plain
      * full climate samples only, no shortcut tiers, so per the iron rule no
      * referee is needed; every input is captured on the server thread by
-     * the caller, so this runs on any thread.
+     * the caller, so this runs on any thread, given a sampler of its own.
      */
     static BlockPos anyWithin(BiomeSource biomeSource, ClimateAccess sampler, int[] sampleYs,
             Set<Holder<Biome>> targets, BlockPos center, int radius) {
@@ -361,13 +370,13 @@ public final class BiomeLocate {
      * (CertifiedMargins) shows that no target can win at any y, and a y
      * sample by its depth only where the margin proof shows it.
      *
-     * @param dim index into the five 2D dimensions (t, h, c, e, w), or -1
-     *            when no flat dimension proves anything
-     * @param certified proved rejection values of that dimension, quantized,
+     * @param dims the flat dimensions (t, h, c, e, w) that prove anything,
+     *             the one proving the largest share of its range first
+     * @param certified for each of them its proved rejection values, quantized,
      *                  merged, sorted [min,max] pairs, flattened
      * @param certifiedDepth proved rejection values of depth, same layout
      */
-    record Prefilter(int dim, long[] certified, long[] certifiedDepth) {
+    record Prefilter(int[] dims, long[][] certified, long[] certifiedDepth) {
 
         /** Proved rejection of one y sample by its depth alone; see the
          * depth note in buildPrefilter. */
@@ -376,23 +385,24 @@ public final class BiomeLocate {
         }
 
         /**
-         * True when the column's value of the chosen dimension lies where
+         * True when the column's value of dimension {@code dims[i]} lies where
          * rejection is PROVED: some non-target point strictly beats every
          * target there, for every value of the other five dimensions.
          * Independent of the trust flags - a proof does not need a referee.
          */
-        boolean certifiedRejects(long quantized) {
-            return inside(certified, quantized);
+        boolean certifiedRejects(int i, long quantized) {
+            return inside(certified[i], quantized);
         }
 
         /** Lab diagnostics: this prefilter's verdicts for one quantized six-value sample. */
         String describe(long[] sample) {
-            String depth = "depth certified rejects " + certifiedDepthRejects(sample[5]);
-            if (dim < 0) {
-                return "no flat dimension; " + depth;
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < dims.length; i++) {
+                out.append("dim ").append(dims[i]).append(" certified ")
+                        .append(java.util.Arrays.toString(certified[i]))
+                        .append(" rejects ").append(certifiedRejects(i, sample[dims[i]])).append("; ");
             }
-            return "dim " + dim + " certified " + java.util.Arrays.toString(certified)
-                    + " rejects " + certifiedRejects(sample[dim]) + "; " + depth;
+            return out.append("depth certified rejects ").append(certifiedDepthRejects(sample[5])).toString();
         }
 
         private static boolean inside(long[] flat, long quantized) {
@@ -446,15 +456,15 @@ public final class BiomeLocate {
          * -1 below; monotonicity requires the interval to reach the edge
          * on that side (checked by the caller).
          */
-        static long minCertified(long a, long b, long u, int dir, long cPrime, long cap) {
+        static long minCertified(long a, long b, long u, int dir, long cPrime, long extra, long cap) {
             long lo = 1;
             long hi = cap;
-            if (!certifies(a, b, u, dir, cPrime, hi)) {
+            if (!certifies(a, b, u, dir, cPrime, extra, hi)) {
                 return -1;
             }
             while (lo < hi) {
                 long mid = (lo + hi) >>> 1;
-                if (certifies(a, b, u, dir, cPrime, mid)) {
+                if (certifies(a, b, u, dir, cPrime, extra, mid)) {
                     hi = mid;
                 } else {
                     lo = mid + 1;
@@ -463,25 +473,28 @@ public final class BiomeLocate {
             return lo;
         }
 
-        static boolean certifies(long a, long b, long u, int dir, long cPrime, long m) {
+        static boolean certifies(long a, long b, long u, int dir, long cPrime, long extra, long m) {
             long t = u + dir * m;
-            long d = dist(a, b, t);
+            long d = dist(a, b, t) + extra;
             return m * m - d * d > cPrime;
         }
 
         /**
          * The certified margin on one side of one union edge: the smallest
          * distance beyond which SOME non-target point provably wins.
-         * points rows: {a_j, b_j, cPrime_j}. -1 when nothing certifies.
+         * points rows: {a_j, b_j, cPrime_j, extra_j}. -1 when nothing certifies.
          */
         static long sideMargin(long[][] nonTarget, long u, int dir, long cap) {
             long best = -1;
             for (long[] j : nonTarget) {
-                boolean reaches = dir > 0 ? j[1] >= u : j[0] <= u;
+                // j costs j[3] even inside its interval (ClimateMetric); with
+                // that added, h_j is monotone only when the interval reaches
+                // that much past the edge.
+                boolean reaches = dir > 0 ? j[1] - j[3] >= u : j[0] + j[3] <= u;
                 if (!reaches) {
                     continue;
                 }
-                long m = minCertified(j[0], j[1], u, dir, j[2], cap);
+                long m = minCertified(j[0], j[1], u, dir, j[2], j[3], cap);
                 if (m >= 0 && (best < 0 || m < best)) {
                     best = m;
                 }
@@ -543,22 +556,9 @@ public final class BiomeLocate {
         return flat;
     }
 
-    private static Climate.Parameter parameterOf(Climate.ParameterPoint point, int dim) {
-        return switch (dim) {
-            case 0 -> point.temperature();
-            case 1 -> point.humidity();
-            case 2 -> point.continentalness();
-            case 3 -> point.erosion();
-            case 4 -> point.weirdness();
-            default -> point.depth();
-        };
-    }
-
+    /** Never null: a prefilter that proves nothing has no flat dimensions and no depth intervals. */
     static Prefilter buildPrefilter(MultiNoiseBiomeSource multiNoise, Set<Holder<Biome>> candidates,
             ClimateAccess sampler) {
-        if (multiNoise == null) {
-            return null;
-        }
         var parameters = ((com.rasmus.locatemore.mixin.MultiNoiseBiomeSourceInvoker) multiNoise)
                 .locatemore$parameters();
         var points = parameters.values();
@@ -569,64 +569,48 @@ public final class BiomeLocate {
         List<long[]> depthRaw = new ArrayList<>();
         for (var pair : points) {
             if (candidates.contains(pair.getSecond())) {
-                depthRaw.add(new long[]{pair.getFirst().depth().min(), pair.getFirst().depth().max()});
+                depthRaw.add(core(pair.getFirst().depth()));
             }
         }
         long[] certifiedDepth = depthRaw.isEmpty() ? new long[0]
                 : certifiedForDim(5, mergeIntervals(depthRaw), points, candidates, sampler);
-        // The flat dimension proving the largest share of its reachable
-        // range. A proof never rejects inside the declared target union, so
-        // the union's complement bounds what a dimension can prove; the
-        // dimensions are tried in that order and the search stops once no
-        // remaining one can beat the best proof found.
-        double[] bound = new double[5];
-        long[][] unions = new long[5][];
-        Integer[] order = new Integer[5];
+        // Every flat dimension that proves anything, the one proving the
+        // largest share of its reachable range first: each proof stands on
+        // its own, so a column is out as soon as one of its values is.
+        ProvenRejection proof = ProvenRejection.of(points, candidates::contains);
+        double[] shares = new double[5];
+        long[][] certified = new long[5][];
+        List<Integer> dims = new ArrayList<>();
         for (int dim = 0; dim < 5; dim++) {
-            order[dim] = dim;
             List<long[]> raw = new ArrayList<>();
             for (var pair : points) {
                 if (candidates.contains(pair.getSecond())) {
-                    Climate.Parameter parameter = parameterOf(pair.getFirst(), dim);
-                    raw.add(new long[]{parameter.min(), parameter.max()});
+                    raw.add(core(ProvenRejection.parameter(pair.getFirst(), dim)));
                 }
             }
             if (raw.isEmpty()) {
                 continue;
             }
-            unions[dim] = mergeIntervals(raw);
-            bound[dim] = 1.0 - share(unions[dim], dim, sampler);
-        }
-        java.util.Arrays.sort(order, Comparator.comparingDouble((Integer dim) -> -bound[dim]));
-        int best = -1;
-        long[] bestCertified = null;
-        double bestShare = 0;
-        for (int dim : order) {
-            if (unions[dim] == null || bound[dim] <= bestShare) {
-                continue;
-            }
-            final int d = dim;
-            long[] covered = PROOFS.computeIfAbsent(new ProofKey(parameters, candidates, dim),
-                    key -> ProvenRejection.rejected(d, points, candidates::contains));
-            long[] margins = certifiedForDim(dim, unions[dim], points, candidates, sampler);
             List<long[]> both = new ArrayList<>();
-            for (long[] flat : new long[][]{covered, margins}) {
+            for (long[] flat : new long[][]{proof.rejected(dim),
+                    certifiedForDim(dim, mergeIntervals(raw), points, candidates, sampler)}) {
                 for (int i = 0; i < flat.length; i += 2) {
                     both.add(new long[]{flat[i], flat[i + 1]});
                 }
             }
-            long[] certified = mergeIntervals(both);
-            double proved = share(certified, dim, sampler);
-            if (proved > bestShare) {
-                bestShare = proved;
-                best = dim;
-                bestCertified = certified;
+            certified[dim] = mergeIntervals(both);
+            shares[dim] = share(certified[dim], dim, sampler);
+            if (shares[dim] > 0) {
+                dims.add(dim);
             }
         }
-        if (best < 0) {
-            return certifiedDepth.length == 0 ? null : new Prefilter(-1, new long[0], certifiedDepth);
-        }
-        return new Prefilter(best, bestCertified, certifiedDepth);
+        dims.sort(Comparator.comparingDouble(dim -> -shares[dim]));
+        return new Prefilter(dims.stream().mapToInt(Integer::intValue).toArray(),
+                dims.stream().map(dim -> certified[dim]).toArray(long[][]::new), certifiedDepth);
+    }
+
+    private static long[] core(Climate.Parameter parameter) {
+        return new long[]{ClimateMetric.min(parameter), ClimateMetric.max(parameter)};
     }
 
     /** Share of the dimension's reachable quantized range (the sampler's
@@ -671,23 +655,23 @@ public final class BiomeLocate {
         for (var pair : points) {
             Climate.ParameterPoint point = pair.getFirst();
             if (candidates.contains(pair.getSecond())) {
-                long off = point.offset();
-                offTSquared = Math.min(offTSquared, off * off);
+                offTSquared = Math.min(offTSquared, ClimateMetric.offsetSquared(point));
                 continue;
             }
-            long cPrime = point.offset() * point.offset();
+            long cPrime = ClimateMetric.offsetSquared(point);
             for (int d = 0; d < 6; d++) {
                 if (d == dim) {
                     continue;
                 }
-                Climate.Parameter parameter = parameterOf(point, d);
-                long dLo = CertifiedMargins.dist(parameter.min(), parameter.max(), omegaLo[d]);
-                long dHi = CertifiedMargins.dist(parameter.min(), parameter.max(), omegaHi[d]);
-                long worst = Math.max(dLo, dHi);
+                // Vanilla's distance is convex, so its maximum over the
+                // reachable range is at one of the two ends.
+                Climate.Parameter parameter = ProvenRejection.parameter(point, d);
+                long worst = Math.max(parameter.distance(omegaLo[d]), parameter.distance(omegaHi[d]));
                 cPrime += worst * worst;
             }
-            Climate.Parameter chosen = parameterOf(point, dim);
-            rows.add(new long[]{chosen.min(), chosen.max(), cPrime});
+            Climate.Parameter chosen = ProvenRejection.parameter(point, dim);
+            rows.add(new long[]{ClimateMetric.min(chosen), ClimateMetric.max(chosen), cPrime,
+                    ClimateMetric.extra(chosen)});
         }
         // The bound compares against delta^2 + offT^2, so offT^2 comes off
         // every c'_j now that it is known.
@@ -718,10 +702,6 @@ public final class BiomeLocate {
         return flat;
     }
 
-    /** One sample column, keyed on its exact horizontal distance. */
-    private record Column(int x, int z, long distSqr) {
-    }
-
     private static final class Task {
         final MinecraftServer server;
         final ResourceKey<Level> dimension;
@@ -735,11 +715,30 @@ public final class BiomeLocate {
         final ClimateAccess sampler;
         /** Non-null only when the column-constant climate probe passed. */
         final MultiNoiseBiomeSource multiNoise;
-        /** Built on the worker at the start of run() (the covering proofs
-         * cost tens of milliseconds on a first search, too much for a tick);
-         * null when nothing is proved. Written before any sampler is
-         * submitted, so the pool threads see it. See Prefilter. */
-        Prefilter prefilter;
+        /**
+         * Null until its proofs are ready: they take longer than finding a
+         * nearby biome does, so the search starts without them and picks them
+         * up between columns. It only ever skips columns that hold no target,
+         * so when it arrives does not change any answer. See Prefilter.
+         */
+        volatile Prefilter prefilter;
+        /**
+         * What each sampling thread keeps between columns. A map of the task
+         * and not a ThreadLocal: a Scan refers to its task, so the pool's
+         * threads would hold on to every finished search.
+         */
+        private final Map<Thread, Scan> scans = new java.util.concurrent.ConcurrentHashMap<>();
+        private final RivalCheck.Points<Holder<Biome>> points;
+
+        private final class Scan {
+            /** Caching climate view; see ClimateAccess.cursor. */
+            final ClimateAccess climate = sampler.cursor(multiNoise != null);
+            /** One slot per sampled height, separately north and south of the
+             * origin: a band alternates between the two sides. */
+            final RivalCheck<Holder<Biome>> rivals = new RivalCheck<>(points, sampleYs.length * 2);
+            /** Quantized sample in ClimateAccess' dimension order. */
+            final long[] sample = new long[6];
+        }
 
         final AtomicBoolean aborted;
 
@@ -767,6 +766,9 @@ public final class BiomeLocate {
             this.biomeSource = biomeSource;
             this.sampler = sampler;
             this.multiNoise = multiNoise;
+            this.points = multiNoise == null ? null : new RivalCheck.Points<>(
+                    ((com.rasmus.locatemore.mixin.MultiNoiseBiomeSourceInvoker) multiNoise)
+                            .locatemore$parameters().values(), candidates::contains);
         }
 
         void abort() {
@@ -778,11 +780,11 @@ public final class BiomeLocate {
         void run() {
             long startNanos = System.nanoTime();
             try {
-                prefilter = buildPrefilter(multiNoise, candidates, sampler);
-                LOGGER.debug("Biome search {} ({}): climate shortcut {}, prefilter {}", session.printable,
-                        dimension.identifier(), multiNoise != null ? "active" : "off",
-                        prefilter != null ? "dim " + prefilter.dim() : "off");
-                List<Hit> hits = search(startNanos);
+                PrefilterKey prefilterKey = multiNoise == null ? null : prefilterKey(multiNoise, candidates, sampler);
+                if (prefilterKey != null) {
+                    prefilter = PREFILTERS.get(prefilterKey);
+                }
+                List<Hit> hits = search(startNanos, prefilterKey);
                 if (!aborted.get()) {
                     finish(hits, startNanos, null);
                 }
@@ -800,124 +802,84 @@ public final class BiomeLocate {
         private record Hit(BlockPos pos, long distSqr) {
         }
 
-        /** Columns per parallel batch: large enough to keep the math pool
-         * saturated, small enough that a hit near the front does not pay
-         * for a whole far batch before the next command can supersede. */
-        private static final int BATCH = 1024;
+        /** Columns in the first parallel batch. */
+        private static final int FIRST_BATCH = 1024;
+        /** Later batches grow with the searched area up to this many columns:
+         * a far sweep hands the pool enough work at a time to stay busy, and a
+         * search never samples much more than it had already covered. */
+        private static final int MAX_BATCH = 16_384;
 
-        private List<Hit> search(long startNanos) throws InterruptedException {
+        private List<Hit> search(long startNanos, PrefilterKey prefilterKey)
+                throws InterruptedException, java.util.concurrent.ExecutionException {
             long radius = Config.biomeMaxDistanceBlocks();
-            long radiusSqr = radius * radius;
             long separationSqr = (long) Config.biomeSeparationBlocks() * Config.biomeSeparationBlocks();
             long wallClockMs = Config.wallClockSeconds() * 1000L;
-            int maxRing = (int) (radius / HORIZ_STEP) + 1;
+            long stepSqr = (long) HORIZ_STEP * HORIZ_STEP;
+            // Everything at a squared grid distance of end or more is out of range.
+            long end = radius * radius / stepSqr + 1;
 
             // Exact order over vanilla's own sample grid, sampled in
-            // parallel: rings feed a priority queue, batches of the nearest
-            // not-yet-sampled columns fan out across the structure engine's
-            // math pool, and the results are read back in the batch's own
-            // ascending-distance order. A column may only enter a batch when
-            // every unpushed ring is provably farther (ring r's nearest
-            // column sits at exactly r*32 blocks), so parallelism never
-            // reorders anything: acceptance, separation and streaming all
-            // happen sequentially over ascending distances, exactly as the
-            // single-threaded loop did - the pool only computes the samples.
-            // Ring-batch sorted list instead of a heap (the POI-stream
-            // insight): rings arrive as batches, so appending them and
-            // stable-sorting the unconsumed tail once per batch beats
-            // per-element heap sift-downs - TimSort is near-linear on the
-            // mostly-sorted tail - and consumption is an index increment.
-            // Exactness: a column enters a batch only once every unpushed
-            // ring is provably farther than the batch's last element, and
-            // ties fall to ring insertion order (stable sort), documented
-            // and deterministic.
-            ArrayList<Column> frontier = new ArrayList<>();
-            int consumed = 0;
-            int nextRing = 0;
-            while (nextRing < maxRing && square((long) nextRing * HORIZ_STEP) * 2L < minDistSqr) {
-                nextRing++;
-            }
+            // parallel: one distance band after the other fans out across the
+            // structure engine's math pool, and its hits are then taken in
+            // ascending distance (ColumnBand). Acceptance, separation and
+            // streaming all happen sequentially, exactly as a single-threaded
+            // loop would - the pool only computes the samples.
+            long from = Math.min(end, (minDistSqr + stepSqr - 1) / stepSqr);
             List<Hit> hits = new ArrayList<>();
             long columns = 0;
-            List<Column> batch = new ArrayList<>(BATCH);
-            List<java.util.concurrent.Callable<BlockPos[]>> samplers = new ArrayList<>(BATCH / 64 + 1);
-            Comparator<Column> byDist = Comparator.comparingLong(Column::distSqr);
+            List<java.util.concurrent.Callable<Void>> samplers = new ArrayList<>();
+            boolean proofsRequested = prefilterKey == null || prefilter != null;
 
-            while (!aborted.get() && hits.size() < count) {
-                batch.clear();
+            while (!aborted.get() && hits.size() < count && from < end) {
+                int size = (int) Math.min(MAX_BATCH, Math.max(FIRST_BATCH, columns / 4));
+                long to = Math.min(end, from + Math.max(1, (long) (size / Math.PI)));
+                ColumnBand band = ColumnBand.of(from, to);
+                from = to;
                 samplers.clear();
-                if (consumed > (1 << 17)) {
-                    // Compact occasionally so a long sweep does not hold
-                    // every consumed column alive.
-                    frontier.subList(0, consumed).clear();
-                    consumed = 0;
-                }
-                while (frontier.size() - consumed < BATCH && nextRing <= maxRing) {
-                    pushRing(nextRing++, frontier);
-                }
-                frontier.subList(consumed, frontier.size()).sort(byDist);
-                int end = Math.min(consumed + BATCH, frontier.size());
-                while (nextRing <= maxRing && end > consumed
-                        && square((long) nextRing * HORIZ_STEP) <= frontier.get(end - 1).distSqr()) {
-                    pushRing(nextRing++, frontier);
-                    frontier.subList(consumed, frontier.size()).sort(byDist);
-                    end = Math.min(consumed + BATCH, frontier.size());
-                }
-                while (consumed < end) {
-                    Column column = frontier.get(consumed);
-                    if (column.distSqr() > radiusSqr) {
-                        consumed = frontier.size();
-                        break;
-                    }
-                    batch.add(column);
-                    consumed++;
-                }
-                if (batch.isEmpty()) {
-                    break;
-                }
-                // 64 columns per callable: one future per column is pure
-                // scheduling overhead at millions of columns, and read-back
-                // is sequential either way, so chunking cannot reorder.
-                final int chunk = 64;
-                for (int start = 0; start < batch.size(); start += chunk) {
-                    final int from = start;
-                    final int to = Math.min(batch.size(), start + chunk);
+                // Many columns per callable: one future per column is pure
+                // scheduling overhead at millions of columns. Each callable
+                // takes neighbours on the map, where the last winner is the
+                // best guess for the next (RivalCheck).
+                BlockPos[] found = new BlockPos[band.size()];
+                final int chunk = Math.max(64, size / 64);
+                for (int start = 0; start < band.size(); start += chunk) {
+                    final int first = start;
+                    final int last = Math.min(band.size(), start + chunk);
                     samplers.add(() -> {
-                        BlockPos[] out = new BlockPos[to - from];
-                        for (int i = from; i < to; i++) {
-                            out[i - from] = sampleColumn(batch.get(i));
+                        Scan scan = scans.computeIfAbsent(Thread.currentThread(), thread -> new Scan());
+                        for (int i = first; i < last; i++) {
+                            found[i] = sampleColumn(scan, origin.getX() + band.x(i) * HORIZ_STEP,
+                                    origin.getZ() + band.z(i) * HORIZ_STEP);
                         }
-                        return out;
+                        return null;
                     });
                 }
-                List<java.util.concurrent.Future<BlockPos[]>> results =
-                        AsyncLocate.sharedMathPool().invokeAll(samplers);
-                columns += batch.size();
-                read:
-                for (int c = 0; c < results.size(); c++) {
-                    BlockPos[] chunkResults;
-                    try {
-                        chunkResults = results.get(c).get();
-                    } catch (java.util.concurrent.ExecutionException e) {
-                        LOGGER.warn("Biome sample chunk failed near {}", batch.get(c * chunk), e.getCause());
-                        continue;
+                for (java.util.concurrent.Future<Void> sampled : AsyncLocate.sharedMathPool().invokeAll(samplers)) {
+                    // A failed sample fails the search: going on without it
+                    // could name a farther place as the nearest.
+                    sampled.get();
+                }
+                columns += band.size();
+                long[] order = java.util.stream.IntStream.range(0, found.length)
+                        .filter(i -> found[i] != null).mapToLong(band::order).sorted().toArray();
+                for (long key : order) {
+                    if (hits.size() >= count) {
+                        break;
                     }
-                    for (int i = 0; i < chunkResults.length; i++) {
-                        if (hits.size() >= count) {
-                            break read;
-                        }
-                        BlockPos found = chunkResults[i];
-                        Column column = batch.get(c * chunk + i);
-                        if (found != null && column.distSqr() >= minDistSqr
-                                && farEnough(hits, column, separationSqr)) {
-                            Hit hit = new Hit(found, column.distSqr());
-                            hits.add(hit);
-                            streamHit(hits.size(), hit);
-                        }
+                    int i = ColumnBand.index(key);
+                    if (farEnough(hits, found[i], separationSqr)) {
+                        Hit hit = new Hit(found[i], band.distSqr(i) * stepSqr);
+                        hits.add(hit);
+                        streamHit(hits.size(), hit);
                     }
                 }
                 if ((System.nanoTime() - startNanos) / 1_000_000L > wallClockMs) {
                     break;
+                }
+                if (!proofsRequested && hits.size() < count) {
+                    proofsRequested = true;
+                    AsyncLocate.sharedMathPool().execute(() -> prefilter = PREFILTERS.computeIfAbsent(
+                            prefilterKey, key -> buildPrefilter(multiNoise, candidates, sampler)));
                 }
                 pushProgress(hits.size(), columns, startNanos);
             }
@@ -930,12 +892,13 @@ public final class BiomeLocate {
          * only depth per y (see columnConstantClimate); coordinates are
          * quart-aligned exactly as Sampler.sample would, so the shortcut is
          * bit-identical to the plain path wherever the referee looks. */
-        private BlockPos sampleColumn(Column column) {
-            int noiseX = QuartPos.fromBlock(column.x());
-            int noiseZ = QuartPos.fromBlock(column.z());
+        private BlockPos sampleColumn(Scan scan, int x, int z) {
+            int noiseX = QuartPos.fromBlock(x);
+            int noiseZ = QuartPos.fromBlock(z);
             if (multiNoise == null || !CLIMATE_TRUSTED.get()) {
-                return sampleColumnPlain(column, noiseX, noiseZ);
+                return sampleColumnPlain(x, z, noiseX, noiseZ);
             }
+            Prefilter prefilter = this.prefilter;
             int blockX = QuartPos.toBlock(noiseX);
             int blockZ = QuartPos.toBlock(noiseZ);
             int flatY = QuartPos.toBlock(QuartPos.fromBlock(sampleYs[0]));
@@ -948,56 +911,56 @@ public final class BiomeLocate {
             // and noiseZ are origin-constant: any mask on them would make
             // the referee rate origin-dependent (for 7 of 8 origins, zero).
             // Shifting those bits away first makes the 1-in-64 rate hold
-            // for every origin.
+            // for every origin. The plain sampler shares nothing with the
+            // cursor and costs many times as much, so a referee column asks
+            // it about one y, a different one from column to column.
             boolean referee = (((noiseX >> 3) ^ (noiseZ >> 3)) & 63) == 0;
-            float[] flats = new float[5];
-            boolean[] computed = new boolean[5];
+            int refereeY = referee ? Math.floorMod((noiseX >> 3) * 31 + (noiseZ >> 9), sampleYs.length) : -1;
             boolean certifiedRejected = false;
-            if (prefilter != null && prefilter.dim() >= 0) {
-                int dim = prefilter.dim();
-                flats[dim] = sampler.flat(dim, blockX, flatY, blockZ);
-                computed[dim] = true;
-                long quantized = Climate.quantizeCoord(flats[dim]);
-                if (CERTIFIED_TRUSTED.get() && prefilter.certifiedRejects(quantized)) {
-                    // Proved, not trusted: no referee, no trust flag. Referee
-                    // columns still run the full scan as a tripwire on the
-                    // margin math itself; a hit there is a bug, not drift.
-                    if (!referee) {
-                        return null;
+            ClimateAccess climate = scan.climate;
+            long[] sample = scan.sample;
+            if (prefilter != null && CERTIFIED_TRUSTED.get()) {
+                for (int i = 0; i < prefilter.dims().length; i++) {
+                    long value = Climate.quantizeCoord(climate.flat(prefilter.dims()[i], blockX, flatY, blockZ));
+                    if (prefilter.certifiedRejects(i, value)) {
+                        // Proved, not trusted: no referee, no trust flag. Referee
+                        // columns still run the full scan as a tripwire on the
+                        // margin math itself; a hit there is a bug, not drift.
+                        if (!referee) {
+                            return null;
+                        }
+                        certifiedRejected = true;
+                        break;
                     }
-                    certifiedRejected = true;
                 }
             }
             for (int dim = 0; dim < 5; dim++) {
-                if (!computed[dim]) {
-                    flats[dim] = sampler.flat(dim, blockX, flatY, blockZ);
-                }
+                sample[dim] = Climate.quantizeCoord(climate.flat(dim, blockX, flatY, blockZ));
             }
-            float temperature = flats[0];
-            float humidity = flats[1];
-            float continentalness = flats[2];
-            float erosion = flats[3];
-            float weirdness = flats[4];
+            int side = z < origin.getZ() ? 0 : sampleYs.length;
             // A per-y depth window (skip tree lookups when depth misses the
             // target's declared intervals) was implemented and WITHDRAWN:
             // multinoise is nearest-point, and rivers win at samples whose
             // depth sits just outside their thin declared band - the referee
             // caught the miss on vanilla within one battery run. Do not
             // reintroduce without the certified margin machinery.
-            for (int y : sampleYs) {
+            for (int i = 0; i < sampleYs.length; i++) {
+                int y = sampleYs[i];
                 int blockY = QuartPos.toBlock(QuartPos.fromBlock(y));
-                float depth = sampler.depth(blockX, blockY, blockZ);
+                sample[5] = Climate.quantizeCoord(climate.depth(blockX, blockY, blockZ));
                 // Proved-by-depth skip: no tree lookup for a y whose depth
-                // certifiably cannot host the target. Referee columns never
-                // skip and trip the contradiction alarm below instead.
-                boolean depthCertSkip = prefilter != null && CERTIFIED_TRUSTED.get()
-                        && prefilter.certifiedDepthRejects(Climate.quantizeCoord(depth));
+                // certifiably cannot host the target, or where a known point
+                // beats every target. Referee columns never skip and trip the
+                // contradiction alarm below instead.
+                boolean depthCertSkip = CERTIFIED_TRUSTED.get()
+                        && (prefilter != null && prefilter.certifiedDepthRejects(sample[5])
+                                || scan.rivals.beatsTargets(side + i, sample));
                 if (depthCertSkip && !referee) {
                     continue;
                 }
-                Holder<Biome> biome = multiNoise.getNoiseBiome(Climate.target(
-                        temperature, humidity, continentalness, erosion, depth, weirdness));
-                if (referee) {
+                Holder<Biome> biome = multiNoise.getNoiseBiome(new Climate.TargetPoint(
+                        sample[0], sample[1], sample[2], sample[3], sample[5], sample[4]));
+                if (i == refereeY) {
                     Holder<Biome> plain = sampler.biome(biomeSource,
                             noiseX, QuartPos.fromBlock(y), noiseZ);
                     if (plain != biome) {
@@ -1007,9 +970,9 @@ public final class BiomeLocate {
                                             + "column-constant shortcut predicted {} but the full sampler "
                                             + "says {}. The shortcut is disabled for this session; results "
                                             + "stay correct, but please report this line.",
-                                    column.x(), column.z(), y, dimension.identifier(), biome, plain);
+                                    x, z, y, dimension.identifier(), biome, plain);
                         }
-                        return sampleColumnPlain(column, noiseX, noiseZ);
+                        return sampleColumnPlain(x, z, noiseX, noiseZ);
                     }
                 }
                 if (candidates.contains(biome)) {
@@ -1019,57 +982,36 @@ public final class BiomeLocate {
                                         + "the proof rejected a column whose full scan found {}. "
                                         + "This is a bug in the prefilter proofs - please report. "
                                         + "Disabling all interval shortcuts for this session.",
-                                column.x(), column.z(), y, dimension.identifier(), biome);
+                                x, z, y, dimension.identifier(), biome);
                         CERTIFIED_TRUSTED.set(false);
                     }
-                    return new BlockPos(column.x(), y, column.z());
+                    return new BlockPos(x, y, z);
                 }
+                scan.rivals.remember(side + i, biome, sample);
             }
             return null;
         }
 
-        private BlockPos sampleColumnPlain(Column column, int noiseX, int noiseZ) {
+        private BlockPos sampleColumnPlain(int x, int z, int noiseX, int noiseZ) {
             for (int y : sampleYs) {
                 Holder<Biome> biome = sampler.biome(biomeSource,
                         noiseX, QuartPos.fromBlock(y), noiseZ);
                 if (candidates.contains(biome)) {
-                    return new BlockPos(column.x(), y, column.z());
+                    return new BlockPos(x, y, z);
                 }
             }
             return null;
         }
 
-        private void pushRing(int ring, List<Column> frontier) {
-            if (ring == 0) {
-                frontier.add(new Column(origin.getX(), origin.getZ(), 0L));
-                return;
-            }
-            for (int dx = -ring; dx <= ring; dx++) {
-                for (int dz = -ring; dz <= ring; dz++) {
-                    if (Math.max(Math.abs(dx), Math.abs(dz)) != ring) {
-                        continue;
-                    }
-                    long ox = (long) dx * HORIZ_STEP;
-                    long oz = (long) dz * HORIZ_STEP;
-                    frontier.add(new Column(origin.getX() + (int) ox, origin.getZ() + (int) oz,
-                            ox * ox + oz * oz));
-                }
-            }
-        }
-
-        private static boolean farEnough(List<Hit> hits, Column column, long separationSqr) {
+        private static boolean farEnough(List<Hit> hits, BlockPos pos, long separationSqr) {
             for (Hit hit : hits) {
-                long dx = hit.pos().getX() - column.x();
-                long dz = hit.pos().getZ() - column.z();
+                long dx = hit.pos().getX() - pos.getX();
+                long dz = hit.pos().getZ() - pos.getZ();
                 if (dx * dx + dz * dz < separationSqr) {
                     return false;
                 }
             }
             return true;
-        }
-
-        private static long square(long v) {
-            return v * v;
         }
 
         private void streamHit(int number, Hit hit) {

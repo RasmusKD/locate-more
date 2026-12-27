@@ -10,6 +10,7 @@ import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.NoiseRouterData;
+import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.densityfunction.DensityFunction;
 import net.minecraft.world.level.levelgen.densityfunction.DensityFunctions;
 import net.minecraft.world.level.levelgen.densityfunction.DfRewriteRule;
@@ -27,15 +28,17 @@ import net.minecraft.util.Interval;
 final class ClimateAccess {
     private final Climate.Sampler sampler;
     private final NoiseRouter router;
+    private final RandomState randomState;
     private volatile Resolved resolved;
     private final Interval[] ranges = new Interval[6];
 
     private record Resolved(BiomeSource source, BiomeResolver resolver) {
     }
 
-    private ClimateAccess(Climate.Sampler sampler, NoiseRouter router) {
+    private ClimateAccess(Climate.Sampler sampler, NoiseRouter router, RandomState randomState) {
         this.sampler = sampler;
         this.router = router;
+        this.randomState = randomState;
     }
 
     static ClimateAccess of(ServerLevel level) {
@@ -43,9 +46,23 @@ final class ClimateAccess {
         NoiseRouter router = generator instanceof NoiseBasedChunkGenerator noise
                 ? noise.generatorSettings().value().noiseRouter()
                 : NoiseRouterData.none();
-        Climate.Sampler sampler = level.getChunkSource().randomState()
-                .createClimateSampler(SamplerContext.EMPTY_UNCACHED);
-        return new ClimateAccess(sampler, router);
+        RandomState randomState = level.getChunkSource().randomState();
+        return new ClimateAccess(randomState.createClimateSampler(SamplerContext.EMPTY_UNCACHED),
+                router, randomState);
+    }
+
+    /**
+     * A view for ONE thread with vanilla's own sampler caches on, the way
+     * StructureCheck samples: the coordinate shift is computed once per column
+     * instead of once per flat noise, and depth reuses the column's
+     * continentalness, erosion and weirdness at every y. The caches are keyed
+     * by position and the y-independent functions are sampled at y 0 by
+     * vanilla's own rewrite, so this is exact for any router and
+     * {@code columnConstant} (which the 26.1 side needs) is not used.
+     */
+    ClimateAccess cursor(boolean columnConstant) {
+        return new ClimateAccess(randomState.createClimateSampler(
+                SamplerContext.builder().enableCaches().build()), router, randomState);
     }
 
     /** The same lookup vanilla's chunk generation does for one quart position. */

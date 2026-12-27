@@ -1,5 +1,11 @@
 package com.rasmus.locatemore;
 
+import net.minecraft.nbt.CompoundTag;
+import com.mojang.brigadier.builder.RequiredArgumentBuilder;
+import net.minecraft.commands.CommandBuildContext;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.arguments.ResourceOrTagArgument;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.RegistryAccess;
@@ -23,7 +29,15 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemp
 
 /** The 26.3 side of VersionCompat (see the 26.1 file for the contract). */
 final class VersionCompat {
+    /** Vanilla's level for /tp and /locate. */
+    static final net.minecraft.server.permissions.PermissionCheck GAMEMASTERS = net.minecraft.commands.Commands.LEVEL_GAMEMASTERS;
+
     private VersionCompat() {
+    }
+
+    /** An argument node with vanilla's own biome or #tag argument type. */
+    static RequiredArgumentBuilder<CommandSourceStack, ?> biomeNode(String name, CommandBuildContext context) {
+        return RequiredArgumentBuilder.argument(name, ResourceOrTagArgument.resourceOrTag(context, Registries.BIOME));
     }
 
     static StructureTemplateManager templateManager(ServerLevel level) {
@@ -48,11 +62,18 @@ final class VersionCompat {
         return context.biomeResolver().getNoiseBiome(quartX, quartY, quartZ);
     }
 
+    /** Null when the chunk has no start of this structure. */
     static StructureStart startForStructure(StructureManager manager, ChunkAccess chunk, Structure structure) {
-        return manager.getStartForStructure(structure, chunk);
+        StructureStart start = manager.getStartForStructure(structure, chunk);
+        return start != null && start.isValid() ? start : null;
     }
 
     static ItemEntity dropFromPlayer(ServerPlayer player, ItemStack stack) {
         return player.drop(stack, false, Prediction.PREDICTED);
+    }
+
+    /** Whether vanilla takes the structure starts of this stored chunk at face value; before 26.4 always. */
+    static boolean storedStartsCount(CompoundTag chunkTag) {
+        return true;
     }
 }

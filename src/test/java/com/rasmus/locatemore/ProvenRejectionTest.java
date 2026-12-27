@@ -145,7 +145,8 @@ class ProvenRejectionTest {
         long[] rejected = ProvenRejection.rejected(2, overworld, Biomes.MUSHROOM_FIELDS::equals);
         assertTrue(inside(rejected, -10000));
         assertTrue(inside(rejected, 0));
-        assertTrue(inside(rejected, 10000));
+        // The last value the inland interval holds: 1.0 itself is outside from 26.4 on.
+        assertTrue(inside(rejected, ClimateMetric.max(new Climate.Parameter(3000, 10000))));
         assertFalse(inside(rejected, -11000), "inside its own band");
         assertFalse(inside(rejected, -13000), "below every interval nothing beats it");
     }
@@ -159,5 +160,46 @@ class ProvenRejectionTest {
         assertFalse(ProvenRejection.covered(box, gap, 0));
         List<long[][]> corner = List.of(new long[][]{{0, 9}, {0, 4}}, new long[][]{{0, 4}, {5, 9}});
         assertFalse(ProvenRejection.covered(box, corner, 0));
+    }
+
+    /** The proofs' form of the distance is the version's own, points included. */
+    @Test
+    void metricIsVanillasDistance() {
+        Random random = new Random(1);
+        for (int i = 0; i < 20_000; i++) {
+            long min = random.nextInt(60) - 30;
+            Climate.Parameter parameter = new Climate.Parameter(min, min + random.nextInt(4) * random.nextInt(10));
+            long value = random.nextInt(120) - 60;
+            long lo = ClimateMetric.min(parameter);
+            long hi = ClimateMetric.max(parameter);
+            long core = value < lo ? lo - value : Math.max(value - hi, 0);
+            assertEquals(parameter.distance(value), core + ClimateMetric.extra(parameter), parameter + " at " + value);
+        }
+    }
+
+    /** A remembered rival only ever says no where brute force agrees, and says it often enough to matter. */
+    @Test
+    void rivalCheckNeverHidesAWinner() {
+        Random random = new Random(7);
+        for (String name : new String[]{"lush_caves", "eroded_badlands", "river", "desert"}) {
+            Predicate<ResourceKey<Biome>> isTarget = key -> key.identifier().getPath().equals(name);
+            RivalCheck<ResourceKey<Biome>> check = new RivalCheck<>(new RivalCheck.Points<>(overworld, isTarget), 1);
+            long[] sample = new long[6];
+            int skipped = 0;
+            for (int s = 0; s < 4000; s++) {
+                for (int dim = 0; dim < 6; dim++) {
+                    sample[dim] = s % 50 == 0 ? (long) ((random.nextDouble() * 2.4 - 1.2) * 10000)
+                            : sample[dim] + random.nextInt(601) - 300;
+                }
+                ResourceKey<Biome> winner = winner(sample);
+                if (check.beatsTargets(0, sample)) {
+                    skipped++;
+                    assertFalse(isTarget.test(winner), name + " won at a skipped sample");
+                } else {
+                    check.remember(0, winner, sample);
+                }
+            }
+            assertTrue(skipped > 1500, name + " skipped only " + skipped);
+        }
     }
 }
