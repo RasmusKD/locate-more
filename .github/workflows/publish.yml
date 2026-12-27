@@ -92,7 +92,7 @@ jobs:
           {
             echo "text<<CHANGELOG_EOF"
             if [ -n "$prev" ]; then
-              git log --pretty='- %s' "$prev..${GITHUB_REF_NAME}" | grep -vE '^- (Version )?[0-9]+\.[0-9]+\.[0-9]+$|^- Version ' || true
+              git log --pretty='- %s' "$prev..${GITHUB_REF_NAME}" -- src | grep -vE '^- (Version )?[0-9]+\.[0-9]+\.[0-9]+$|^- Version ' || true
             fi
             echo "CHANGELOG_EOF"
           } >> "$GITHUB_OUTPUT"
